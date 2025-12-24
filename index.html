@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Hand-Controlled Particles</title>
+    <!-- Three.js - 3D rendering library -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- MediaPipe Hands - AI Hand tracking -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #050505;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            user-select: none;
+        }
+
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 1;
+        }
+
+        #video-container {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 160px;
+            height: 120px;
+            border-radius: 12px;
+            overflow: hidden;
+            border: 2px solid rgba(255, 255, 255, 0.2);
+            z-index: 2;
+            transform: scaleX(-1);
+            box-shadow: 0 8px 32px rgba(0,0,0,0.5);
+            background: #000;
+        }
+
+        #input-video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            z-index: 2;
+            pointer-events: none;
+        }
+
+        .stats-card {
+            background: rgba(255, 255, 255, 0.05);
+            backdrop-filter: blur(12px);
+            padding: 24px;
+            border-radius: 20px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        h1 { margin: 0 0 12px 0; font-size: 1.2rem; font-weight: 700; color: #4facfe; text-transform: uppercase; letter-spacing: 2px; }
+        
+        .instruction {
+            font-size: 0.85rem;
+            margin-bottom: 8px;
+            opacity: 0.8;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .key {
+            font-weight: 800;
+            color: #00f260;
+            background: rgba(0, 242, 96, 0.1);
+            padding: 4px 10px;
+            border-radius: 6px;
+            min-width: 24px;
+            text-align: center;
+            border: 1px solid rgba(0, 242, 96, 0.3);
+        }
+
+        #status {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: white;
+            font-size: 0.95rem;
+            background: rgba(10, 10, 10, 0.9);
+            padding: 30px 50px;
+            border-radius: 20px;
+            z-index: 10;
+            text-align: center;
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255,255,255,0.1);
+        }
+
+        .loading-spinner {
+            display: inline-block;
+            width: 30px;
+            height: 30px;
+            border: 3px solid rgba(255,255,255,0.1);
+            border-radius: 50%;
+            border-top-color: #4facfe;
+            animation: spin 1s linear infinite;
+            margin-bottom: 15px;
+        }
+
+        @keyframes spin { to { transform: rotate(360deg); } }
+
+        #current-shape-tag {
+            margin-top: 20px;
+            font-weight: bold;
+            color: #00f260;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            font-size: 0.75rem;
+            border-top: 1px solid rgba(255,255,255,0.1);
+            padding-top: 15px;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="canvas-container"></div>
+    
+    <div id="video-container">
+        <video id="input-video" playsinline muted></video>
+    </div>
+
+    <div id="ui-layer">
+        <div class="stats-card">
+            <h1>Hand AI Nexus</h1>
+            <div class="instruction"><span class="key">☝️</span> Index Up: Switch Morph</div>
+            <div class="instruction"><span class="key">🤏</span> Pinch: Scale Space</div>
+            <div class="instruction"><span class="key">✊</span> Fist: Core Implosion</div>
+            <div class="instruction"><span class="key">👋</span> Motion: Orient 3D</div>
+            <div id="current-shape-tag">Shape: Sphere</div>
+        </div>
+    </div>
+
+    <div id="status">
+        <div class="loading-spinner"></div><br>
+        Downloading AI Hand Models...<br>
+        <span style="font-size: 0.75rem; opacity: 0.5; margin-top: 10px; display: block;">Requires Camera Access</span>
+    </div>
+
+    <script>
+        const CONFIG = {
+            particleCount: 12000,
+            particleSize: 0.18,
+            transitionSpeed: 0.05,
+            cameraZ: 45
+        };
+
+        const state = {
+            currentShapeIndex: 0,
+            isGestureLocked: false,
+            scale: 1.0,
+            implode: false,
+            rotation: { x: 0, y: 0 },
+            handDetected: false
+        };
+
+        const shapes = ['Sphere', 'Heart', 'Hyper-Cube', 'Saturn', 'Galactic Spiral'];
+
+        // --- SCENE SETUP ---
+        const container = document.getElementById('canvas-container');
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x050505, 0.01);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.z = CONFIG.cameraZ;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        container.appendChild(renderer.domElement);
+
+        // --- PARTICLE BUFFER ---
+        const geometry = new THREE.BufferGeometry();
+        const positions = new Float32Array(CONFIG.particleCount * 3);
+        const colors = new Float32Array(CONFIG.particleCount * 3);
+        const targetPositions = new Float32Array(CONFIG.particleCount * 3);
+        
+        for (let i = 0; i < CONFIG.particleCount; i++) {
+            positions[i * 3] = (Math.random() - 0.5) * 100;
+            positions[i * 3 + 1] = (Math.random() - 0.5) * 100;
+            positions[i * 3 + 2] = (Math.random() - 0.5) * 100;
+        }
+
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+        const getTexture = () => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 64; canvas.height = 64;
+            const ctx = canvas.getContext('2d');
+            const grad = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+            grad.addColorStop(0, 'white');
+            grad.addColorStop(0.2, 'rgba(255,255,255,0.8)');
+            grad.addColorStop(1, 'transparent');
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, 64, 64);
+            const texture = new THREE.Texture(canvas);
+            texture.needsUpdate = true;
+            return texture;
+        };
+
+        const material = new THREE.PointsMaterial({
+            size: CONFIG.particleSize,
+            vertexColors: true,
+            map: getTexture(),
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+            transparent: true,
+            opacity: 0.8
+        });
+
+        const particleSystem = new THREE.Points(geometry, material);
+        scene.add(particleSystem);
+
+        // --- GENERATORS ---
+        function generateSphere() {
+            for (let i = 0; i < CONFIG.particleCount; i++) {
+                const r = 14;
+                const phi = Math.acos(-1 + (2 * i) / CONFIG.particleCount);
+                const theta = Math.sqrt(CONFIG.particleCount * Math.PI) * phi;
+                targetPositions[i * 3] = r * Math.cos(theta) * Math.sin(phi);
+                targetPositions[i * 3 + 1] = r * Math.sin(theta) * Math.sin(phi);
+                targetPositions[i * 3 + 2] = r * Math.cos(phi);
+            }
+        }
+
+        function generateHeart() {
+            for (let i = 0; i < CONFIG.particleCount; i++) {
+                const t = (i / CONFIG.particleCount) * Math.PI * 2;
+                const x = 16 * Math.pow(Math.sin(t), 3);
+                const y = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);
+                const z = (Math.random() - 0.5) * 8; 
+                targetPositions[i * 3] = x * 0.8;
+                targetPositions[i * 3 + 1] = y * 0.8;
+                targetPositions[i * 3 + 2] = z;
+            }
+        }
+
+        function generateCube() {
+            const side = 20;
+            for (let i = 0; i < CONFIG.particleCount; i++) {
+                const face = Math.floor(Math.random() * 6);
+                let x = (Math.random() - 0.5) * side;
+                let y = (Math.random() - 0.5) * side;
+                let z = (Math.random() - 0.5) * side;
+                if(face === 0) x = side/2; else if(face === 1) x = -side/2;
+                else if(face === 2) y = side/2; else if(face === 3) y = -side/2;
+                else if(face === 4) z = side/2; else if(face === 5) z = -side/2;
+                targetPositions[i * 3] = x;
+                targetPositions[i * 3 + 1] = y;
+                targetPositions[i * 3 + 2] = z;
+            }
+        }
+
+        function generateSaturn() {
+            const planetRatio = 0.65;
+            for (let i = 0; i < CONFIG.particleCount; i++) {
+                if (i < CONFIG.particleCount * planetRatio) {
+                    const r = 9;
+                    const phi = Math.acos(-1 + (2 * i) / (CONFIG.particleCount * planetRatio));
+                    const theta = Math.sqrt((CONFIG.particleCount * planetRatio) * Math.PI) * phi;
+                    targetPositions[i * 3] = r * Math.cos(theta) * Math.sin(phi);
+                    targetPositions[i * 3 + 1] = r * Math.sin(theta) * Math.sin(phi);
+                    targetPositions[i * 3 + 2] = r * Math.cos(phi);
+                } else {
+                    const angle = Math.random() * Math.PI * 2;
+                    const dist = 14 + Math.random() * 8;
+                    const tilt = 0.5;
+                    const x = Math.cos(angle) * dist;
+                    const z = Math.sin(angle) * dist;
+                    const y = (Math.random() - 0.5) * 1.5;
+                    // Apply tilt to ring
+                    targetPositions[i * 3] = x;
+                    targetPositions[i * 3 + 1] = y * Math.cos(tilt) - z * Math.sin(tilt);
+                    targetPositions[i * 3 + 2] = y * Math.sin(tilt) + z * Math.cos(tilt);
+                }
+            }
+        }
+
+        function generateSpiral() {
+             for (let i = 0; i < CONFIG.particleCount; i++) {
+                const t = i / CONFIG.particleCount;
+                const angle = t * Math.PI * 45;
+                const r = t * 24;
+                targetPositions[i * 3] = Math.cos(angle) * r;
+                targetPositions[i * 3 + 1] = Math.sin(angle) * r;
+                targetPositions[i * 3 + 2] = (Math.random() - 0.5) * 5 + (t * 10);
+            }
+        }
+
+        const generators = [generateSphere, generateHeart, generateCube, generateSaturn, generateSpiral];
+
+        function switchShape(index) {
+            state.currentShapeIndex = index;
+            generators[index]();
+            document.getElementById('current-shape-tag').innerText = `Shape: ${shapes[index]}`;
+            updateColors(index);
+        }
+
+        function updateColors(index) {
+            const c1 = new THREE.Color(), c2 = new THREE.Color();
+            const themes = [
+                [0x00f260, 0x0575e6], [0xff0055, 0xffbb00], 
+                [0x00d2ff, 0x3a7bd5], [0xfee140, 0xfa709a], [0x8e2de2, 0x4a00e0]
+            ];
+            c1.setHex(themes[index][0]); c2.setHex(themes[index][1]);
+            for (let i = 0; i < CONFIG.particleCount; i++) {
+                const r = i / CONFIG.particleCount;
+                colors[i * 3] = c1.r * (1-r) + c2.r * r;
+                colors[i * 3 + 1] = c1.g * (1-r) + c2.g * r;
+                colors[i * 3 + 2] = c1.b * (1-r) + c2.b * r;
+            }
+            geometry.attributes.color.needsUpdate = true;
+        }
+
+        switchShape(0);
+
+        // --- HAND AI ---
+        const videoElement = document.getElementById('input-video');
+        const statusElement = document.getElementById('status');
+
+        const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+        hands.setOptions({ 
+            maxNumHands: 1, 
+            modelComplexity: 1, 
+            minDetectionConfidence: 0.7, 
+            minTrackingConfidence: 0.7 
+        });
+
+        hands.onResults((results) => {
+            if (statusElement.style.display !== 'none') statusElement.style.display = 'none';
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                state.handDetected = true;
+                const lm = results.multiHandLandmarks[0];
+
+                // INDEX UP = NEXT
+                const indexUp = lm[8].y < lm[6].y && lm[12].y > lm[10].y;
+                if (indexUp && !state.isGestureLocked) {
+                    switchShape((state.currentShapeIndex + 1) % shapes.length);
+                    state.isGestureLocked = true;
+                    setTimeout(() => state.isGestureLocked = false, 1000);
+                }
+
+                // PINCH = SCALE
+                const pinch = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y);
+                state.scale += (Math.max(0.3, pinch * 5.5) - state.scale) * 0.15;
+
+                // FIST = IMPLODE (Check all fingers)
+                const isFist = lm[8].y > lm[5].y && lm[12].y > lm[9].y && lm[16].y > lm[13].y;
+                state.implode = isFist;
+
+                // ROTATION
+                state.rotation.x = (lm[0].y - 0.5) * 1.8;
+                state.rotation.y = (lm[0].x - 0.5) * 1.8;
+            } else {
+                state.handDetected = false;
+                state.scale += (1.0 - state.scale) * 0.05;
+                state.implode = false;
+            }
+        });
+
+        async function start() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ 
+                    video: { width: 640, height: 480, frameRate: 30 } 
+                });
+                
+                videoElement.srcObject = stream;
+                
+                // FIXED: Sequence initialization to prevent play request interruptions
+                videoElement.onloadedmetadata = async () => {
+                    try {
+                        await videoElement.play();
+                        const cam = new Camera(videoElement, {
+                            onFrame: async () => { await hands.send({image: videoElement}); },
+                            width: 640, height: 480
+                        });
+                        cam.start();
+                    } catch (playErr) {
+                        console.warn("Video play interrupted or blocked:", playErr);
+                    }
+                };
+            } catch (e) {
+                statusElement.innerHTML = "<b style='color:#ff4b2b'>CAMERA ERROR</b><br>Please enable camera and reload.";
+            }
+        }
+
+        // --- LOOP ---
+        let time = 0;
+        function animate() {
+            requestAnimationFrame(animate);
+            time += 0.01;
+            const pos = geometry.attributes.position.array;
+
+            if (state.handDetected) {
+                particleSystem.rotation.x += (state.rotation.x - particleSystem.rotation.x) * 0.08;
+                particleSystem.rotation.y += (state.rotation.y - particleSystem.rotation.y) * 0.08;
+            } else {
+                particleSystem.rotation.y += 0.003;
+                particleSystem.rotation.z = Math.sin(time * 0.2) * 0.1;
+            }
+
+            for (let i = 0; i < CONFIG.particleCount; i++) {
+                const idx = i * 3;
+                let tx = targetPositions[idx] * state.scale;
+                let ty = targetPositions[idx+1] * state.scale;
+                let tz = targetPositions[idx+2] * state.scale;
+
+                if (state.implode) { tx *= 0.02; ty *= 0.02; tz *= 0.02; }
+                
+                // Noise
+                tx += Math.sin(time + i) * 0.08;
+                ty += Math.cos(time + i) * 0.08;
+
+                pos[idx] += (tx - pos[idx]) * CONFIG.transitionSpeed;
+                pos[idx+1] += (ty - pos[idx+1]) * CONFIG.transitionSpeed;
+                pos[idx+2] += (tz - pos[idx+2]) * CONFIG.transitionSpeed;
+            }
+
+            geometry.attributes.position.needsUpdate = true;
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        start();
+        animate();
+    </script>
+</body>
+</html>
